@@ -13,6 +13,7 @@ switch ($action) {
         require_once __DIR__ . '/controllers/MessageController.php';
         MessageController::fetch();
         break;
+        
     case 'tx_propose':
         require_once __DIR__ . '/controllers/TransactionController.php';
         TransactionController::propose();
