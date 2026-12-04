@@ -3,6 +3,17 @@
 
 session_name('SLUMARKET');
 if (session_status() === PHP_SESSION_NONE) {
+    ini_set('session.use_strict_mode', '1');
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path' => '/',
+        'domain' => '',
+        'secure' => $isHttps,
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
     session_start();
 }
 
@@ -69,19 +80,20 @@ function clear_old(): void {
 
 // ---------- CSRF ----------
 function csrf_token(): string {
-    if (empty($_SESSION['csrf'])) {
+    if (empty($_SESSION['csrf']) || !is_string($_SESSION['csrf'])) {
         $_SESSION['csrf'] = bin2hex(random_bytes(32));
     }
     return $_SESSION['csrf'];
 }
 
 function csrf_field(): string {
-    return '<input type="hidden" name="csrf" value="' . csrf_token() . '">';
+    return '<input type="hidden" name="csrf" value="' . e(csrf_token()) . '">';
 }
 
 function csrf_verify(): void {
     $token = $_POST['csrf'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? '');
-    if (!is_string($token) || !hash_equals($_SESSION['csrf'] ?? '', $token)) {
+    $sessionToken = $_SESSION['csrf'] ?? '';
+    if (!is_string($token) || !is_string($sessionToken) || $token === '' || $sessionToken === '' || !hash_equals($sessionToken, $token)) {
         http_response_code(419);
         exit('Invalid CSRF token. Please go back and try again.');
     }

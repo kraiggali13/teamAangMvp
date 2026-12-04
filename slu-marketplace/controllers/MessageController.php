@@ -50,6 +50,7 @@ class MessageController {
         if (!self::canMessage((int)$me['user_id'], $peerId, $listingId)) {
             json_response(['ok' => false, 'error' => 'Not allowed'], 403);
         }
+        Message::markRead($listingId, (int)$me['user_id'], $peerId);
         $sql = 'SELECT m.*, u.full_name AS sender_name FROM messages m
                 JOIN users u ON u.user_id = m.sender_id
                 WHERE m.listing_id = ?

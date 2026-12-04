@@ -4,6 +4,26 @@ $page_title = $page_title ?? APP_NAME;
 $user = current_user();
 $flash_errors = flash('errors');
 $flash_success = flash('success');
+$unread_messages = 0;
+if ($user && ($user['role'] ?? '') !== 'admin') {
+    require_once __DIR__ . '/../models/Message.php';
+    $unread_messages = Message::unreadCount((int)$user['user_id']);
+}
+
+$current_path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH) ?? '';
+$base_path = rtrim(parse_url(url(''), PHP_URL_PATH) ?? '', '/');
+if ($base_path !== '' && str_starts_with($current_path, $base_path)) {
+    $current_path = substr($current_path, strlen($base_path));
+}
+$current_path = '/' . ltrim($current_path, '/');
+if ($current_path === '/') {
+    $current_path = '/index.php';
+}
+
+$nav_active = static function (string $targetPath) use ($current_path): string {
+    $normTarget = '/' . ltrim($targetPath, '/');
+    return $current_path === $normTarget ? 'active fw-semibold' : '';
+};
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -26,19 +46,27 @@ $flash_success = flash('success');
     </button>
     <div class="collapse navbar-collapse" id="nav">
       <ul class="navbar-nav me-auto">
-        <li class="nav-item"><a class="nav-link" href="<?= url('index.php') ?>">Marketplace</a></li>
+        <li class="nav-item"><a class="nav-link <?= $nav_active('index.php') ?>" href="<?= url('index.php') ?>">Marketplace</a></li>
         <?php if (is_logged_in()): ?>
           <?php if (is_admin()): ?>
-            <li class="nav-item"><a class="nav-link" href="<?= url('admin/index.php') ?>">Dashboard</a></li>
-            <li class="nav-item"><a class="nav-link" href="<?= url('admin/users.php') ?>">Users</a></li>
-            <li class="nav-item"><a class="nav-link" href="<?= url('admin/listings.php') ?>">Listings</a></li>
-            <li class="nav-item"><a class="nav-link" href="<?= url('admin/reports.php') ?>">Reports</a></li>
+            <li class="nav-item"><a class="nav-link <?= $nav_active('admin/index.php') ?>" href="<?= url('admin/index.php') ?>">Dashboard</a></li>
+            <li class="nav-item"><a class="nav-link <?= $nav_active('admin/users.php') ?>" href="<?= url('admin/users.php') ?>">Users</a></li>
+            <li class="nav-item"><a class="nav-link <?= $nav_active('admin/listings.php') ?>" href="<?= url('admin/listings.php') ?>">Listings</a></li>
+            <li class="nav-item"><a class="nav-link <?= $nav_active('admin/reports.php') ?>" href="<?= url('admin/reports.php') ?>">Reports</a></li>
           <?php else: ?>
-            <li class="nav-item"><a class="nav-link" href="<?= url('listings/create.php') ?>">Sell an Item</a></li>
-            <li class="nav-item"><a class="nav-link" href="<?= url('listings/mine.php') ?>">My Listings</a></li>
-            <li class="nav-item"><a class="nav-link" href="<?= url('messages/index.php') ?>">Messages</a></li>
-            <li class="nav-item"><a class="nav-link" href="<?= url('transactions/index.php') ?>">Transactions</a></li>
-            <li class="nav-item"><a class="nav-link" href="<?= url('profile.php') ?>">My Profile</a></li>
+            <li class="nav-item"><a class="nav-link <?= $nav_active('listings/create.php') ?>" href="<?= url('listings/create.php') ?>">Sell an Item</a></li>
+            <li class="nav-item"><a class="nav-link <?= $nav_active('listings/mine.php') ?>" href="<?= url('listings/mine.php') ?>">My Listings</a></li>
+            <li class="nav-item">
+              <a class="nav-link d-inline-flex align-items-center gap-1 <?= $nav_active('messages/index.php') ?>" href="<?= url('messages/index.php') ?>">
+                <span>Messages</span>
+                <span id="navUnreadBadge"
+                      class="badge rounded-pill bg-danger <?= $unread_messages > 0 ? '' : 'd-none' ?>">
+                  <?= (int)$unread_messages ?>
+                </span>
+              </a>
+            </li>
+            <li class="nav-item"><a class="nav-link <?= $nav_active('transactions/index.php') ?>" href="<?= url('transactions/index.php') ?>">Transactions</a></li>
+            <li class="nav-item"><a class="nav-link <?= $nav_active('profile.php') ?>" href="<?= url('profile.php') ?>">My Profile</a></li>
           <?php endif; ?>
         <?php endif; ?>
       </ul>
@@ -55,7 +83,7 @@ $flash_success = flash('success');
             </ul>
           </li>
         <?php else: ?>
-          <li class="nav-item"><a class="nav-link" href="<?= url('login.php') ?>">Login</a></li>
+          <li class="nav-item"><a class="nav-link <?= $nav_active('login.php') ?>" href="<?= url('login.php') ?>">Login</a></li>
           <li class="nav-item"><a class="btn btn-light btn-sm ms-2 align-self-center" href="<?= url('register.php') ?>">Register</a></li>
         <?php endif; ?>
       </ul>

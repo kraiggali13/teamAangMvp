@@ -26,6 +26,7 @@ if (!$allowed) {
     redirect(url('messages/index.php'));
 }
 
+Message::markRead($listingId, (int)$me['user_id'], $peerId);
 $thread = Message::thread($listingId, (int)$me['user_id'], $peerId);
 $page_title = 'Chat · ' . $listing['title'];
 require __DIR__ . '/../includes/header.php';
@@ -71,55 +72,142 @@ require __DIR__ . '/../includes/header.php';
   </div>
 </div>
 <script>
-const ME = <?= (int)$me['user_id'] ?>;
-const LISTING_ID = <?= $listingId ?>;
-const PEER_ID = <?= $peerId ?>;
-const API = '<?= url('api.php') ?>';
-const CSRF = '<?= csrf_token() ?>';
-const chatBox = document.getElementById('chatBox');
-let lastId = <?= $thread ? (int)end($thread)['message_id'] : 0 ?>;
-
-function scrollBottom(){ chatBox.scrollTop = chatBox.scrollHeight; }
-function bubble(m){
-  const mine = m.sender_id == ME;
-  const d = document.createElement('div');
-  d.className = 'd-flex mb-2 ' + (mine ? 'justify-content-end' : '');
-  d.dataset.mid = m.message_id;
-  d.innerHTML = '<div class="px-3 py-2 rounded ' + (mine ? 'bg-primary text-white' : 'bg-white border') +
-    '" style="max-width:75%"><div></div><div class="small ' + (mine ? 'text-white-50' : 'text-muted') +
-    '" style="font-size:.7rem"></div></div>';
-  d.querySelector('div div').textContent = m.content;
-  return d;
-}
-async function poll(){
-  try {
-    const r = await fetch(`${API}?action=messages_fetch&listing_id=${LISTING_ID}&peer_id=${PEER_ID}&after=${lastId}`);
-    const j = await r.json();
-    if (j.ok && j.messages.length){
-      document.getElementById('emptyMsg')?.remove();
-      for (const m of j.messages){ chatBox.appendChild(bubble(m)); lastId = Math.max(lastId, m.message_id); }
-      scrollBottom();
-    }
-  } catch(e){}
-}
-async function send(){
+(() => {
+  const ME = <?= (int)$me['user_id'] ?>;
+  const LISTING_ID = <?= $listingId ?>;
+  const PEER_ID = <?= $peerId ?>;
+  const API = '<?= url('api.php') ?>';
+  const CSRF = '<?= csrf_token() ?>';
+  const chatBox = document.getElementById('chatBox');
   const inp = document.getElementById('msgInput');
-  const content = inp.value.trim();
-  if (!content) return;
-  inp.value = '';
-  const fd = new FormData();
-  fd.append('action','messages_send'); fd.append('csrf', CSRF);
-  fd.append('listing_id', LISTING_ID); fd.append('peer_id', PEER_ID); fd.append('content', content);
-  try {
-    const r = await fetch(API, {method:'POST', body: fd});
-    const j = await r.json();
-    if (j.ok){ document.getElementById('emptyMsg')?.remove(); chatBox.appendChild(bubble(j.message)); lastId = j.message.message_id; scrollBottom(); }
-    else alert(j.error || 'Send failed');
-  } catch(e){ alert('Network error'); }
-}
-document.getElementById('sendBtn').onclick = send;
-document.getElementById('msgInput').addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
-scrollBottom();
-setInterval(poll, 4000);
+  const sendBtn = document.getElementById('sendBtn');
+
+  let lastId = <?= $thread ? (int)end($thread)['message_id'] : 0 ?>;
+  let polling = false;
+  let sending = false;
+
+  function scrollBottom() {
+    chatBox.scrollTop = chatBox.scrollHeight;
+  }
+
+  function formatTime(dtStr) {
+    if (!dtStr) return 'Just now';
+    const d = new Date(String(dtStr).replace(' ', 'T'));
+    if (Number.isNaN(d.getTime())) return 'Just now';
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ', ' +
+           d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function bubble(m) {
+    const mid = Number(m.message_id || 0);
+    if (mid > 0 && chatBox.querySelector(`[data-mid="${mid}"]`)) return null;
+
+    const mine = Number(m.sender_id) === ME;
+    const row = document.createElement('div');
+    row.className = 'd-flex mb-2 ' + (mine ? 'justify-content-end' : '');
+    if (mid > 0) row.dataset.mid = String(mid);
+
+    const card = document.createElement('div');
+    card.className = 'px-3 py-2 rounded ' + (mine ? 'bg-primary text-white' : 'bg-white border');
+    card.style.maxWidth = '75%';
+
+    const bodyEl = document.createElement('div');
+    bodyEl.style.whiteSpace = 'pre-wrap';
+    bodyEl.textContent = String(m.content ?? '');
+
+    const timeEl = document.createElement('div');
+    timeEl.className = 'small ' + (mine ? 'text-white-50' : 'text-muted');
+    timeEl.style.fontSize = '.7rem';
+    timeEl.textContent = formatTime(m.created_at);
+
+    card.appendChild(bodyEl);
+    card.appendChild(timeEl);
+    row.appendChild(card);
+    return row;
+  }
+
+  function appendMessage(m) {
+    const el = bubble(m);
+    if (!el) return;
+    document.getElementById('emptyMsg')?.remove();
+    chatBox.appendChild(el);
+    const mid = Number(m.message_id || 0);
+    if (mid > lastId) lastId = mid;
+    scrollBottom();
+  }
+
+  async function poll() {
+    if (polling || document.hidden) return;
+    polling = true;
+    try {
+      const qs = new URLSearchParams({
+        action: 'messages_fetch',
+        listing_id: String(LISTING_ID),
+        peer_id: String(PEER_ID),
+        after: String(lastId)
+      });
+      const r = await fetch(`${API}?${qs.toString()}`, { credentials: 'same-origin' });
+      if (!r.ok) return;
+      const j = await r.json();
+      if (j.ok && Array.isArray(j.messages) && j.messages.length > 0) {
+        for (const m of j.messages) {
+          appendMessage(m);
+        }
+      }
+    } catch (_) {
+      // Transient shared-hosting hiccup; next interval retries
+    } finally {
+      polling = false;
+    }
+  }
+
+  async function send() {
+    if (sending) return;
+    const content = inp.value.trim();
+    if (!content) return;
+
+    sending = true;
+    sendBtn.disabled = true;
+    const prevVal = inp.value;
+    inp.value = '';
+
+    const fd = new FormData();
+    fd.append('action', 'messages_send');
+    fd.append('csrf', CSRF);
+    fd.append('listing_id', String(LISTING_ID));
+    fd.append('peer_id', String(PEER_ID));
+    fd.append('content', content);
+
+    try {
+      const r = await fetch(API, { method: 'POST', body: fd, credentials: 'same-origin' });
+      const j = await r.json();
+      if (j.ok && j.message) {
+        appendMessage(j.message);
+      } else {
+        inp.value = prevVal;
+        alert(j.error || 'Send failed');
+      }
+    } catch (_) {
+      inp.value = prevVal;
+      alert('Network error');
+    } finally {
+      sending = false;
+      sendBtn.disabled = false;
+      inp.focus();
+    }
+  }
+
+  sendBtn.addEventListener('click', send);
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  });
+
+  scrollBottom();
+  const timer = setInterval(poll, 2500);
+  window.addEventListener('beforeunload', () => clearInterval(timer));
+})();
 </script>
 <?php require __DIR__ . '/../includes/footer.php'; ?>

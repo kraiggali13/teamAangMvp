@@ -8,8 +8,9 @@ body { background: #f6f8fb; font-family: "Segoe UI", system-ui, -apple-system, s
 
 .slu-navbar { background: linear-gradient(90deg, var(--slu-navy), #25477f); }
 .slu-navbar .navbar-brand { letter-spacing: .3px; }
-.slu-navbar .nav-link { font-weight: 500; }
+.slu-navbar .nav-link { font-weight: 500; border-radius: 0.375rem; padding-left: 0.65rem !important; padding-right: 0.65rem !important; }
 .slu-navbar .nav-link:hover, .slu-navbar .nav-link.active { color: #ffd479 !important; }
+.slu-navbar .nav-link.active { background-color: rgba(255, 255, 255, 0.14); border-bottom: 2px solid #ffd479; }
 
 .slu-footer { border-top: 1px solid #e3e8f0; }
 

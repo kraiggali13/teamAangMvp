@@ -18,6 +18,7 @@ $me = current_user();
 $isOwner = $me && (int)$me['user_id'] === (int)$listing['seller_id'];
 $sellerStats = User::ratingStats((int)$listing['seller_id']);
 $tx = Transaction::activeForListing($id);
+$latestTx = Transaction::latestForListing($id);
 $myTxWithSeller = null;
 if ($me && !$isOwner) {
     $myTxWithSeller = Transaction::forListingPair($id, (int)$me['user_id'], (int)$listing['seller_id']);
@@ -39,7 +40,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete'])) {
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['report'])) {
     require_login();
     csrf_verify();
-    if ($isOwner) { flash('errors', ['You cannot report your own listing.']); redirect(url('listings/view.php?id=' . $id)); }
+    if ($isOwner) {
+        flash('errors', ['You cannot report your own listing.']);
+        redirect(url('listings/view.php?id=' . $id));
+    }
     $reason = trim($_POST['reason'] ?? '');
     if ($reason === '') {
         flash('errors', ['Please provide a reason for the report.']);
@@ -52,20 +56,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['report'])) {
     redirect(url('listings/view.php?id=' . $id));
 }
 
-// Review submission (completed transaction participant)
+// Review submission (completed transaction participant: buyer rates seller or seller rates buyer)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['review'])) {
     require_login();
     csrf_verify();
     $txId = (int)($_POST['transaction_id'] ?? 0);
     $t = Transaction::findById($txId);
+    $rating = (int)($_POST['rating'] ?? 0);
     $ok = false;
-    if ($t && $t['status'] === 'completed'
-        && ((int)$t['buyer_id'] === (int)$me['user_id'] || (int)$t['seller_id'] === (int)$me['user_id'])) {
+
+    if (
+        $t
+        && $t['status'] === 'completed'
+        && $rating >= 1
+        && $rating <= 5
+        && ((int)$t['buyer_id'] === (int)$me['user_id'] || (int)$t['seller_id'] === (int)$me['user_id'])
+    ) {
         $reviewedId = (int)$t['buyer_id'] === (int)$me['user_id'] ? (int)$t['seller_id'] : (int)$t['buyer_id'];
-        $rating = (int)($_POST['rating'] ?? 0);
-        $ok = Review::submit($txId, (int)$me['user_id'], $reviewedId, $rating, trim($_POST['feedback'] ?? '') ?: null);
+        $feedback = trim((string)($_POST['feedback'] ?? ''));
+        $ok = Review::submit($txId, (int)$me['user_id'], $reviewedId, $rating, $feedback !== '' ? $feedback : null);
     }
-    flash($ok ? 'success' : 'errors', $ok ? 'Thank you for your feedback!' : 'Could not submit review (already reviewed or not allowed).');
+
+    flash(
+        $ok ? 'success' : 'errors',
+        $ok ? 'Thank you for your feedback!' : 'Could not submit review (rating must be 1-5, already reviewed, or not allowed).'
+    );
     redirect(url('listings/view.php?id=' . $id));
 }
 
@@ -87,7 +102,8 @@ require __DIR__ . '/../includes/header.php';
   <div class="col-lg-6">
     <div class="d-flex justify-content-between align-items-start mb-2">
       <h3 class="mb-0"><?= e($listing['title']) ?></h3>
-      <span class="badge fs-6 bg-<?= $listing['status']==='available'?'success':($listing['status']==='reserved'?'warning text-dark':($listing['status']==='sold'?'secondary':'danger')) ?> align-self-start">
+      <span class="badge fs-6 bg-<?= $listing['status']==='available'?'success':($listing['status']==='reserved'?'warning text-dark':($listing['status']==='sold'?'secondary':'danger')) ?> align-self-start"
+            data-listing-status-badge="1">
         <?= ucfirst($listing['status']) ?>
       </span>
     </div>
@@ -119,7 +135,7 @@ require __DIR__ . '/../includes/header.php';
       <?php endif; ?>
 
       <?php if ($me && !$isOwner && $listing['status'] === 'available' && !$tx): ?>
-        <button class="btn btn-success" data-bs-toggle="modal" data-bs-target="#txModal">
+        <button class="btn btn-success" data-bs-toggle="modal" data-bs-target="#txModal" id="startTxBtn">
           <i class="bi bi-handshake"></i> Start Transaction
         </button>
       <?php endif; ?>
@@ -140,11 +156,20 @@ require __DIR__ . '/../includes/header.php';
       <?php endif; ?>
     </div>
 
-    <?php // Transaction panel for participants
-    $panelTx = $tx ?: $myTxWithSeller;
-    if ($panelTx && $me && in_array($panelTx['status'], ['pending','completed'], true)
-        && ((int)$panelTx['buyer_id'] === (int)$me['user_id'] || (int)$panelTx['seller_id'] === (int)$me['user_id'])): ?>
-      <div class="card mt-4">
+    <?php // Transaction panel for participants (both buyer and seller on pending/completed)
+    $panelTx = $tx ?: ($myTxWithSeller ?: ($isOwner ? $latestTx : null));
+    $showPanel = $panelTx && $me && in_array($panelTx['status'], ['pending','completed'], true)
+        && ((int)$panelTx['buyer_id'] === (int)$me['user_id'] || (int)$panelTx['seller_id'] === (int)$me['user_id']);
+    ?>
+    <div id="liveTxPanelWrap"
+         data-me-id="<?= $me ? (int)$me['user_id'] : 0 ?>"
+         data-listing-status="<?= e($listing['status']) ?>"
+         data-tx-id="<?= $showPanel ? (int)$panelTx['transaction_id'] : 0 ?>"
+         data-tx-status="<?= $showPanel ? e($panelTx['status']) : '' ?>"
+         data-agreed-price="<?= $showPanel ? e((string)($panelTx['agreed_price'] ?? '')) : '' ?>"
+         data-meetup-location="<?= $showPanel ? e((string)($panelTx['meetup_location'] ?? '')) : '' ?>">
+    <?php if ($showPanel): ?>
+      <div class="card mt-4" id="txLiveCard">
         <div class="card-body">
           <h6 class="card-title"><i class="bi bi-arrow-left-right"></i> Transaction
             <span class="badge bg-<?= $panelTx['status']==='completed'?'success':'warning text-dark' ?>"><?= ucfirst($panelTx['status']) ?></span>
@@ -162,42 +187,45 @@ require __DIR__ . '/../includes/header.php';
               <button class="btn btn-sm btn-outline-danger" onclick="txCancel(<?= (int)$panelTx['transaction_id'] ?>)">Cancel</button>
             </div>
           <?php elseif ($panelTx['status'] === 'completed'): ?>
-            <p class="text-success small mb-1"><i class="bi bi-check-circle"></i> Transaction completed on
+            <p class="text-success small mb-2"><i class="bi bi-check-circle"></i> Transaction completed on
               <?= $panelTx['completed_at'] ? date('M j, Y', strtotime($panelTx['completed_at'])) : '' ?>.</p>
             <?php
-              $peer = (int)$panelTx['buyer_id'] === (int)$me['user_id'] ? (int)$panelTx['seller_id'] : (int)$panelTx['buyer_id'];
-              $peerName = (int)$panelTx['buyer_id'] === (int)$me['user_id'] ? $panelTx['seller_name'] : $panelTx['buyer_name'];
+              $isBuyer = (int)$panelTx['buyer_id'] === (int)$me['user_id'];
+              $peer = $isBuyer ? (int)$panelTx['seller_id'] : (int)$panelTx['buyer_id'];
+              $peerName = $isBuyer ? $panelTx['seller_name'] : $panelTx['buyer_name'];
+              $peerRole = $isBuyer ? 'Seller' : 'Buyer';
               $already = Review::hasReviewed((int)$panelTx['transaction_id'], (int)$me['user_id']);
             ?>
             <?php if (!$already): ?>
-              <button class="btn btn-sm btn-outline-primary" data-bs-toggle="collapse" data-bs-target="#reviewBox">
-                <i class="bi bi-star"></i> Rate <?= e($peerName) ?>
-              </button>
-              <div class="collapse mt-2" id="reviewBox">
-                <form method="post" class="border rounded p-3">
+              <div class="border rounded p-3 bg-light" id="reviewBox">
+                <div class="fw-semibold small mb-2">
+                  <i class="bi bi-star"></i> Rate <?= e($peerRole) ?>: <?= e($peerName) ?>
+                </div>
+                <form method="post">
                   <?= csrf_field() ?>
                   <input type="hidden" name="review" value="1">
                   <input type="hidden" name="transaction_id" value="<?= (int)$panelTx['transaction_id'] ?>">
                   <div class="mb-2">
-                    <label class="form-label">Rating (1-5)</label>
+                    <label class="form-label small mb-1">Rating (1-5)</label>
                     <select name="rating" class="form-select form-select-sm" style="width:auto" required>
                       <?php for ($i=5;$i>=1;$i--): ?><option value="<?= $i ?>"><?= $i ?> ★</option><?php endfor; ?>
                     </select>
                   </div>
                   <div class="mb-2">
-                    <label class="form-label">Feedback (optional)</label>
-                    <textarea name="feedback" class="form-control form-control-sm" rows="2"></textarea>
+                    <label class="form-label small mb-1">Feedback for <?= e($peerName) ?> (optional)</label>
+                    <textarea name="feedback" class="form-control form-control-sm" rows="2" maxlength="1000"></textarea>
                   </div>
                   <button class="btn btn-sm btn-primary">Submit Review</button>
                 </form>
               </div>
             <?php else: ?>
-              <span class="text-muted small">Review submitted. Thank you!</span>
+              <span class="badge bg-secondary">Review submitted for <?= e($peerName) ?></span>
             <?php endif; ?>
           <?php endif; ?>
         </div>
       </div>
     <?php endif; ?>
+    </div>
 
     <?php // Seller reviews
     $reviews = Review::forUser((int)$listing['seller_id'], 5);
@@ -315,5 +343,173 @@ async function txCancel(id) {
   const j = await r.json();
   if (j.ok) location.reload(); else alert(j.error || 'Failed');
 }
+
+(() => {
+  const wrap = document.getElementById('liveTxPanelWrap');
+  if (!wrap) return;
+  const meId = Number(wrap.dataset.meId || 0);
+  if (!meId) return;
+
+  const listingId = <?= $id ?>;
+  let polling = false;
+  let lastSig = [
+    wrap.dataset.listingStatus || '',
+    wrap.dataset.txId || '',
+    wrap.dataset.txStatus || '',
+    wrap.dataset.agreedPrice || '',
+    wrap.dataset.meetupLocation || ''
+  ].join('|');
+
+  function listingBadgeClass(st) {
+    if (st === 'available') return 'bg-success';
+    if (st === 'reserved') return 'bg-warning text-dark';
+    if (st === 'sold') return 'bg-secondary';
+    return 'bg-danger';
+  }
+
+  function formatPeso(val) {
+    const num = Number(val);
+    if (!Number.isFinite(num) || num <= 0) return 'Not set — negotiate via chat';
+    return '₱' + num.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function renderLiveTxPanel(d) {
+    const isParticipant = Number(d.buyer_id) === meId || Number(d.seller_id) === meId;
+    const txStatus = String(d.tx_status || '');
+    const txId = Number(d.transaction_id || 0);
+
+    const startBtn = document.getElementById('startTxBtn');
+    if (startBtn && d.status && d.status !== 'available') {
+      startBtn.classList.add('d-none');
+    }
+
+    if (!isParticipant || !txId || !['pending', 'completed'].includes(txStatus)) {
+      const oldCard = document.getElementById('txLiveCard');
+      if (oldCard) oldCard.remove();
+      return;
+    }
+
+    let card = document.getElementById('txLiveCard');
+    if (!card) {
+      card = document.createElement('div');
+      card.className = 'card mt-4';
+      card.id = 'txLiveCard';
+      wrap.appendChild(card);
+    }
+
+    const body = document.createElement('div');
+    body.className = 'card-body';
+
+    const h6 = document.createElement('h6');
+    h6.className = 'card-title';
+    const icon = document.createElement('i');
+    icon.className = 'bi bi-arrow-left-right';
+    const badge = document.createElement('span');
+    badge.className = `badge ms-1 ${txStatus === 'completed' ? 'bg-success' : 'bg-warning text-dark'}`;
+    badge.textContent = txStatus.charAt(0).toUpperCase() + txStatus.slice(1);
+    h6.appendChild(icon);
+    h6.appendChild(document.createTextNode(' Transaction '));
+    h6.appendChild(badge);
+
+    const p = document.createElement('p');
+    p.className = 'mb-2 small';
+    p.appendChild(document.createTextNode('Buyer: '));
+    const bStrong = document.createElement('strong');
+    bStrong.textContent = String(d.buyer_name || '');
+    p.appendChild(bStrong);
+    p.appendChild(document.createTextNode(' · Seller: '));
+    const sStrong = document.createElement('strong');
+    sStrong.textContent = String(d.seller_name || '');
+    p.appendChild(sStrong);
+    p.appendChild(document.createElement('br'));
+    p.appendChild(document.createTextNode('Agreed price: '));
+    const pStrong = document.createElement('strong');
+    pStrong.textContent = formatPeso(d.agreed_price);
+    p.appendChild(pStrong);
+    p.appendChild(document.createTextNode(` · Meetup: ${String(d.meetup_location || 'To be arranged')}`));
+
+    body.appendChild(h6);
+    body.appendChild(p);
+
+    if (txStatus === 'pending') {
+      const actions = document.createElement('div');
+      actions.className = 'd-flex flex-wrap gap-2';
+      actions.id = 'txActions';
+
+      const btnUpd = document.createElement('button');
+      btnUpd.type = 'button';
+      btnUpd.className = 'btn btn-sm btn-outline-primary';
+      btnUpd.textContent = 'Update Price/Meetup';
+      btnUpd.onclick = () => txUpdate(txId);
+
+      const btnComp = document.createElement('button');
+      btnComp.type = 'button';
+      btnComp.className = 'btn btn-sm btn-success';
+      btnComp.textContent = 'Mark Completed';
+      btnComp.onclick = () => txComplete(txId);
+
+      const btnCanc = document.createElement('button');
+      btnCanc.type = 'button';
+      btnCanc.className = 'btn btn-sm btn-outline-danger';
+      btnCanc.textContent = 'Cancel';
+      btnCanc.onclick = () => txCancel(txId);
+
+      actions.appendChild(btnUpd);
+      actions.appendChild(btnComp);
+      actions.appendChild(btnCanc);
+      body.appendChild(actions);
+    } else if (txStatus === 'completed') {
+      const doneNote = document.createElement('p');
+      doneNote.className = 'text-success small mb-2';
+      const doneIcon = document.createElement('i');
+      doneIcon.className = 'bi bi-check-circle';
+      doneNote.appendChild(doneIcon);
+      doneNote.appendChild(document.createTextNode(' Transaction completed. Reload to submit or view review options.'));
+      body.appendChild(doneNote);
+    }
+
+    card.replaceChildren(body);
+  }
+
+  async function pollTxStatus() {
+    if (polling || document.hidden) return;
+    polling = true;
+    try {
+      const qs = new URLSearchParams({ action: 'listing_status', listing_id: String(listingId) });
+      const res = await fetch(`${API}?${qs.toString()}`, { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const json = await res.json();
+      if (!json.ok || !json.data) return;
+
+      const d = json.data;
+      const sig = [
+        String(d.status || ''),
+        String(d.transaction_id || ''),
+        String(d.tx_status || ''),
+        String(d.agreed_price ?? ''),
+        String(d.meetup_location ?? '')
+      ].join('|');
+
+      if (sig === lastSig) return;
+      lastSig = sig;
+
+      const listingBadge = document.querySelector('[data-listing-status-badge="1"]');
+      if (listingBadge && d.status) {
+        const st = String(d.status);
+        listingBadge.className = `badge fs-6 ${listingBadgeClass(st)} align-self-start`;
+        listingBadge.textContent = st.charAt(0).toUpperCase() + st.slice(1);
+      }
+
+      renderLiveTxPanel(d);
+    } catch (_) {
+      // Transient shared-hosting hiccup; next interval retries
+    } finally {
+      polling = false;
+    }
+  }
+
+  const timer = setInterval(pollTxStatus, 3000);
+  window.addEventListener('beforeunload', () => clearInterval(timer));
+})();
 </script>
 <?php require __DIR__ . '/../includes/footer.php'; ?>
